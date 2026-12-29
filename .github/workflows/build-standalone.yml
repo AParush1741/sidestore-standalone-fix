@@ -1,0 +1,66 @@
+name: Build patched standalone SideStore
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Exact upstream revision the supplied patches were written against.
+  SIDESTORE_COMMIT: 6c257acf15ef95a47759aaf4ff73819d5305d03a
+
+jobs:
+  test-and-build:
+    name: Test patches and build standalone IPA
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+
+      - name: Check out patch bundle
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: brew install ldid wget
+
+      - name: Clone exact SideStore source and submodules
+        run: |
+          git clone https://github.com/LiveContainer/SideStore SideStore
+          git -C SideStore checkout "$SIDESTORE_COMMIT"
+          git -C SideStore submodule update --init --recursive
+
+      - name: Validate and apply SideStore patch
+        run: |
+          git -C SideStore apply --check "$GITHUB_WORKSPACE/patches/SideStore.patch"
+          git -C SideStore apply "$GITHUB_WORKSPACE/patches/SideStore.patch"
+
+      - name: Validate and apply SideSign patch
+        run: |
+          git -C SideStore/Dependencies/SideSign apply --check "$GITHUB_WORKSPACE/patches/SideSign.patch"
+          git -C SideStore/Dependencies/SideSign apply "$GITHUB_WORKSPACE/patches/SideSign.patch"
+
+      - name: Run SideSign tests
+        run: swift test --package-path SideStore/Dependencies/SideSign
+
+      - name: Build standalone SideStore IPA
+        run: make -C SideStore build fakesign ipa
+
+      - name: Verify output and record checksum
+        run: |
+          test -s SideStore/SideStore.ipa
+          shasum -a 256 SideStore/SideStore.ipa | tee SideStore/SHA256SUMS.txt
+          unzip -l SideStore/SideStore.ipa | grep -q 'Payload/SideStore.app/Info.plist'
+
+      - name: Upload standalone IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Patched-Standalone-SideStore
+          path: |
+            SideStore/SideStore.ipa
+            SideStore/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
